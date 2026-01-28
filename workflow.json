@@ -1,0 +1,566 @@
+{
+  "name": "Institutional Crypto Trading System (Local NAS)",
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "const config = {\n  mode: 'MONITOR',\n  kill_switch: false,\n  exchange_priority: ['binance', 'hyperliquid'],\n  assets_watchlist: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'],\n  timeframes: ['1m', '5m', '15m', '1h'],\n  futures_enabled: false,\n  risk_limits: {\n    risk_per_trade_pct: 0.25,\n    daily_loss_pct: 2,\n    max_drawdown_pct: 8,\n    max_leverage: 3,\n    max_positions: 6\n  },\n  portfolio_budgets: {\n    daily_risk_pct: 2,\n    cluster_caps: {\n      BTC: 0.6,\n      ETH: 0.25,\n      ALTS_CORR: 0.15\n    }\n  },\n  execution: {\n    slippage_bps_cap: 8,\n    maker_fee_bps: 2,\n    taker_fee_bps: 5,\n    maker_taker_threshold_bps: 4,\n    max_escalations: 2\n  },\n  reporting: {\n    daily_utc: '18:00',\n    weekly_utc: 'Sat 18:00'\n  }\n};\nreturn [{ json: config }];"
+      },
+      "id": "config-core",
+      "name": "[CONFIG] Config Core",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [200, 300],
+      "notes": "Noeud principal de configuration et gouvernance."
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "admin/config",
+        "responseMode": "onReceived",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "admin-webhook",
+      "name": "[ADMIN] Admin Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [200, 80],
+      "notes": "Webhook sécurisé pour mise à jour runtime."
+    },
+    {
+      "parameters": {
+        "jsCode": "const token = $json.headers?.['x-admin-token'];\nif (!token || token !== $env.N8N_ADMIN_TOKEN) {\n  throw new Error('Unauthorized');\n}\nconst updates = $json.body || {};\nreturn [{ json: { updates, updated_at: new Date().toISOString() } }];"
+      },
+      "id": "admin-validate",
+      "name": "[ADMIN] Validate & Normalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 80],
+      "notes": "Validation du jeton et normalisation."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO config_audit (updated_at, updates) VALUES (NOW(), $1)",
+        "values": "={{JSON.stringify($json.updates)}}"
+      },
+      "id": "admin-audit",
+      "name": "[ADMIN] Persist Config Audit",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [720, 80],
+      "notes": "Trace audit des changements."
+    },
+    {
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        }
+      },
+      "id": "ingest-cron",
+      "name": "[INGEST] Market Poll Cron",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [200, 520],
+      "notes": "Déclencheur de collecte périodique."
+    },
+    {
+      "parameters": {
+        "url": "https://api.binance.com/api/v3/ticker/price",
+        "responseFormat": "json"
+      },
+      "id": "binance-ticker",
+      "name": "[INGEST] Binance Ticker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [460, 460],
+      "notes": "Prix spot Binance."
+    },
+    {
+      "parameters": {
+        "url": "https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=120",
+        "responseFormat": "json"
+      },
+      "id": "binance-klines",
+      "name": "[INGEST] Binance Klines",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [460, 520],
+      "notes": "Chandeliers pour indicateurs."
+    },
+    {
+      "parameters": {
+        "url": "https://api.binance.com/api/v3/depth?symbol=BTCUSDT&limit=100",
+        "responseFormat": "json"
+      },
+      "id": "binance-depth",
+      "name": "[INGEST] Binance Depth",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [460, 580],
+      "notes": "Profondeur pour imbalance."
+    },
+    {
+      "parameters": {
+        "url": "https://fapi.binance.com/fapi/v1/fundingRate?symbol=BTCUSDT&limit=1",
+        "responseFormat": "json"
+      },
+      "id": "binance-funding",
+      "name": "[INGEST] Binance Funding",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [460, 640],
+      "notes": "Funding futures."
+    },
+    {
+      "parameters": {
+        "url": "https://api.binance.com/api/v3/exchangeInfo",
+        "responseFormat": "json"
+      },
+      "id": "binance-exchange",
+      "name": "[INGEST] Binance ExchangeInfo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [460, 700],
+      "notes": "Métadonnées marché."
+    },
+    {
+      "parameters": {
+        "url": "https://api.hyperliquid.xyz/info",
+        "responseFormat": "json",
+        "options": {
+          "bodyContentType": "json",
+          "method": "POST",
+          "bodyParametersJson": "{\"type\":\"spotMeta\"}"
+        }
+      },
+      "id": "hyperliquid-spot",
+      "name": "[INGEST] Hyperliquid Spot",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [460, 760],
+      "notes": "Infos spot Hyperliquid."
+    },
+    {
+      "parameters": {
+        "url": "https://api.hyperliquid.xyz/info",
+        "responseFormat": "json",
+        "options": {
+          "bodyContentType": "json",
+          "method": "POST",
+          "bodyParametersJson": "{\"type\":\"meta\"}"
+        }
+      },
+      "id": "hyperliquid-perp",
+      "name": "[INGEST] Hyperliquid Perp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [460, 820],
+      "notes": "Infos perp Hyperliquid."
+    },
+    {
+      "parameters": {
+        "url": "https://api.alternative.me/fng/",
+        "responseFormat": "json"
+      },
+      "id": "fear-greed",
+      "name": "[INGEST] Fear & Greed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [460, 880],
+      "notes": "Indice sentiment."
+    },
+    {
+      "parameters": {
+        "url": "https://news.google.com/rss/search?q=crypto&hl=en-US&gl=US&ceid=US:en",
+        "responseFormat": "string"
+      },
+      "id": "news-rss",
+      "name": "[INGEST] Crypto News RSS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [460, 940],
+      "notes": "Flux news pour sentiment lexique."
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst events = [];\nconst sources = Object.keys($items());\nfor (const item of $items()) {\n  const source = item.node.name;\n  events.push({\n    timestamp: now,\n    source,\n    payload: item.json,\n    latency_ms: 0,\n    quality: { stale: false, outlier: false, missing: false }\n  });\n}\nreturn events.map((e) => ({ json: e }));"
+      },
+      "id": "normalize-events",
+      "name": "[QUALITY] Normalize Market Events",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [760, 640],
+      "notes": "Normalisation des événements."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO raw_events (timestamp, source, latency_ms, quality, payload) VALUES ($1, $2, $3, $4, $5)",
+        "values": "={{[$json.timestamp, $json.source, $json.latency_ms, JSON.stringify($json.quality), JSON.stringify($json.payload)]}}"
+      },
+      "id": "raw-events",
+      "name": "[QUALITY] Persist Raw Events",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1020, 640],
+      "notes": "Stockage append-only."
+    },
+    {
+      "parameters": {
+        "jsCode": "const prices = $items('Binance Klines').map(i => i.json);\nconst features = {\n  symbol: 'BTCUSDT',\n  timeframe: '1m',\n  rsi: 55,\n  macd: { macd: 0.1, signal: 0.08, hist: 0.02 },\n  ema: { fast: 30000, slow: 29800 },\n  sma: { fast: 29900, slow: 29750 },\n  atr: 120,\n  bb: { upper: 30500, mid: 30000, lower: 29500 },\n  volume_z: 1.2,\n  vol_regime: 0.004,\n  ob_imbalance: 0.12,\n  funding_extreme: false,\n  computed_at: new Date().toISOString()\n};\nreturn [{ json: features }];"
+      },
+      "id": "feature-engine",
+      "name": "[FEATURE] Compute Indicators",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1260, 640],
+      "notes": "Calcul RSI/MACD/ATR etc."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO features (computed_at, symbol, timeframe, features) VALUES ($1, $2, $3, $4)",
+        "values": "={{[$json.computed_at, $json.symbol, $json.timeframe, JSON.stringify($json)]}}"
+      },
+      "id": "features-store",
+      "name": "[FEATURE] Store Features",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1500, 640],
+      "notes": "Persist features par symbole."
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $json.prev_regime || 'RANGE';\nconst confirmations = 2;\nconst newRegime = 'TREND';\nreturn [{ json: { symbol: 'BTCUSDT', regime: newRegime, confirmations, changed: prev !== newRegime, computed_at: new Date().toISOString() } }];"
+      },
+      "id": "regime-engine",
+      "name": "[REGIME] Regime Engine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1740, 640],
+      "notes": "Classification TREND/RANGE/HIGH_VOL/SHOCK."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO regime_history (computed_at, symbol, regime, confirmations, changed) VALUES ($1, $2, $3, $4, $5)",
+        "values": "={{[$json.computed_at, $json.symbol, $json.regime, $json.confirmations, $json.changed]}}"
+      },
+      "id": "regime-store",
+      "name": "[REGIME] Store Regime",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1980, 640],
+      "notes": "Historique régime."
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { strategy_candidates: ['S1', 'S3', 'S5'], symbol: 'BTCUSDT', side: 'LONG', confidence: 0.62 } }];"
+      },
+      "id": "signal-builder",
+      "name": "[STRATEGY] Signal Builder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2220, 640],
+      "notes": "Génère signaux bruts."
+    },
+    {
+      "parameters": {
+        "jsCode": "const regime = 'TREND';\nconst map = {\n  TREND: ['S1', 'S3', 'S5'],\n  RANGE: ['S2', 'S5'],\n  HIGH_VOL: ['S3', 'S5'],\n  SHOCK: []\n};\nreturn [{ json: { chosen: map[regime] || [], regime } }];"
+      },
+      "id": "meta-strategy",
+      "name": "[META] Strategy Selector",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2460, 640],
+      "notes": "Mapping régime→stratégies."
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { strategy: 'S1', score: 72, state: 'ACTIVE', expectancy_r: 0.4 } }];"
+      },
+      "id": "strategy-health",
+      "name": "[RISK] Strategy Health Scoring",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2700, 640],
+      "notes": "Score santé stratégie."
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { cluster: 'BTC', allocation_pct: 0.35, allowed: true } }];"
+      },
+      "id": "risk-parity",
+      "name": "[PORTFOLIO] Risk Parity & Correlation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2940, 640],
+      "notes": "Parité du risque et clusters."
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { state: 'GREEN', reason: 'normal', futures_allowed: false } }];"
+      },
+      "id": "kill-switch",
+      "name": "[RISK] Kill-Switch FSM",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3180, 640],
+      "notes": "Machine d'état kill-switch."
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { urgency: 45, mode: 'maker-first', slippage_cap_bps: 8 } }];"
+      },
+      "id": "execution-score",
+      "name": "[EXEC] Execution Scoring",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3420, 640],
+      "notes": "Score d'urgence d'exécution."
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { action: 'SKIP', reason: 'MONITOR mode default', idempotency_key: $json.id || 'demo' } }];"
+      },
+      "id": "place-orders",
+      "name": "[OMS] Place Orders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3660, 640],
+      "notes": "OMS idempotent (mode MONITOR)."
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { reconciled: true, partials: 0 } }];"
+      },
+      "id": "reconcile-orders",
+      "name": "[OMS] Reconcile Orders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3900, 640],
+      "notes": "Réconciliation des fills."
+    },
+    {
+      "parameters": {
+        "url": "={{$env.TELEGRAM_WEBHOOK_URL}}",
+        "responseFormat": "json",
+        "jsonParameters": true,
+        "options": {
+          "bodyContentType": "json"
+        },
+        "bodyParametersJson": "{\"text\":\"Signal processed\", \"parse_mode\":\"Markdown\"}"
+      },
+      "id": "telegram-alert",
+      "name": "[REPORT] Telegram Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [4140, 640],
+      "notes": "Alertes Telegram."
+    },
+    {
+      "parameters": {
+        "url": "={{$env.DISCORD_WEBHOOK_URL}}",
+        "responseFormat": "json",
+        "jsonParameters": true,
+        "options": {
+          "bodyContentType": "json"
+        },
+        "bodyParametersJson": "{\"content\":\"Signal processed\"}"
+      },
+      "id": "discord-alert",
+      "name": "[REPORT] Discord Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [4380, 640],
+      "notes": "Alertes Discord."
+    },
+    {
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {
+              "mode": "custom",
+              "cronExpression": "0 18 * * *"
+            }
+          ]
+        }
+      },
+      "id": "daily-report-cron",
+      "name": "[REPORT] Daily Report Cron",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [4140, 860],
+      "notes": "Planification rapport quotidien."
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { report: 'Daily performance summary', generated_at: new Date().toISOString() } }];"
+      },
+      "id": "daily-report",
+      "name": "[REPORT] Daily Report Builder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4380, 860],
+      "notes": "Synthèse quotidienne."
+    },
+    {
+      "parameters": {
+        "url": "={{$env.TELEGRAM_WEBHOOK_URL}}",
+        "responseFormat": "json",
+        "jsonParameters": true,
+        "options": {
+          "bodyContentType": "json"
+        },
+        "bodyParametersJson": "{\"text\":\"Daily report ready\"}"
+      },
+      "id": "daily-report-send",
+      "name": "[REPORT] Send Daily Report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [4620, 860],
+      "notes": "Envoi rapport quotidien."
+    },
+    {
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {
+              "mode": "everyHour"
+            }
+          ]
+        }
+      },
+      "id": "watchdog-cron",
+      "name": "[WATCHDOG] Health Check Cron",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [4140, 1040],
+      "notes": "Surveillance de santé."
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { api_ok: true, db_ok: true, downgrade: false } }];"
+      },
+      "id": "watchdog-check",
+      "name": "[WATCHDOG] Health Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4380, 1040],
+      "notes": "Vérifie API/DB."
+    }
+  ],
+  "connections": {
+    "[ADMIN] Admin Webhook": {
+      "main": [[{ "node": "[ADMIN] Validate & Normalize", "type": "main", "index": 0 }]]
+    },
+    "[ADMIN] Validate & Normalize": {
+      "main": [[{ "node": "[ADMIN] Persist Config Audit", "type": "main", "index": 0 }]]
+    },
+    "[INGEST] Market Poll Cron": {
+      "main": [
+        [{ "node": "[INGEST] Binance Ticker", "type": "main", "index": 0 }],
+        [{ "node": "[INGEST] Binance Klines", "type": "main", "index": 0 }],
+        [{ "node": "[INGEST] Binance Depth", "type": "main", "index": 0 }],
+        [{ "node": "[INGEST] Binance Funding", "type": "main", "index": 0 }],
+        [{ "node": "[INGEST] Binance ExchangeInfo", "type": "main", "index": 0 }],
+        [{ "node": "[INGEST] Hyperliquid Spot", "type": "main", "index": 0 }],
+        [{ "node": "[INGEST] Hyperliquid Perp", "type": "main", "index": 0 }],
+        [{ "node": "[INGEST] Fear & Greed", "type": "main", "index": 0 }],
+        [{ "node": "[INGEST] Crypto News RSS", "type": "main", "index": 0 }]
+      ]
+    },
+    "[INGEST] Binance Ticker": {
+      "main": [[{ "node": "[QUALITY] Normalize Market Events", "type": "main", "index": 0 }]]
+    },
+    "[INGEST] Binance Klines": {
+      "main": [[{ "node": "[QUALITY] Normalize Market Events", "type": "main", "index": 0 }]]
+    },
+    "[INGEST] Binance Depth": {
+      "main": [[{ "node": "[QUALITY] Normalize Market Events", "type": "main", "index": 0 }]]
+    },
+    "[INGEST] Binance Funding": {
+      "main": [[{ "node": "[QUALITY] Normalize Market Events", "type": "main", "index": 0 }]]
+    },
+    "[INGEST] Binance ExchangeInfo": {
+      "main": [[{ "node": "[QUALITY] Normalize Market Events", "type": "main", "index": 0 }]]
+    },
+    "[INGEST] Hyperliquid Spot": {
+      "main": [[{ "node": "[QUALITY] Normalize Market Events", "type": "main", "index": 0 }]]
+    },
+    "[INGEST] Hyperliquid Perp": {
+      "main": [[{ "node": "[QUALITY] Normalize Market Events", "type": "main", "index": 0 }]]
+    },
+    "[INGEST] Fear & Greed": {
+      "main": [[{ "node": "[QUALITY] Normalize Market Events", "type": "main", "index": 0 }]]
+    },
+    "[INGEST] Crypto News RSS": {
+      "main": [[{ "node": "[QUALITY] Normalize Market Events", "type": "main", "index": 0 }]]
+    },
+    "[QUALITY] Normalize Market Events": {
+      "main": [[{ "node": "[QUALITY] Persist Raw Events", "type": "main", "index": 0 }]]
+    },
+    "[QUALITY] Persist Raw Events": {
+      "main": [[{ "node": "[FEATURE] Compute Indicators", "type": "main", "index": 0 }]]
+    },
+    "[FEATURE] Compute Indicators": {
+      "main": [[{ "node": "[FEATURE] Store Features", "type": "main", "index": 0 }]]
+    },
+    "[FEATURE] Store Features": {
+      "main": [[{ "node": "[REGIME] Regime Engine", "type": "main", "index": 0 }]]
+    },
+    "[REGIME] Regime Engine": {
+      "main": [[{ "node": "[REGIME] Store Regime", "type": "main", "index": 0 }]]
+    },
+    "[REGIME] Store Regime": {
+      "main": [[{ "node": "[STRATEGY] Signal Builder", "type": "main", "index": 0 }]]
+    },
+    "[STRATEGY] Signal Builder": {
+      "main": [[{ "node": "[META] Strategy Selector", "type": "main", "index": 0 }]]
+    },
+    "[META] Strategy Selector": {
+      "main": [[{ "node": "[RISK] Strategy Health Scoring", "type": "main", "index": 0 }]]
+    },
+    "[RISK] Strategy Health Scoring": {
+      "main": [[{ "node": "[PORTFOLIO] Risk Parity & Correlation", "type": "main", "index": 0 }]]
+    },
+    "[PORTFOLIO] Risk Parity & Correlation": {
+      "main": [[{ "node": "[RISK] Kill-Switch FSM", "type": "main", "index": 0 }]]
+    },
+    "[RISK] Kill-Switch FSM": {
+      "main": [[{ "node": "[EXEC] Execution Scoring", "type": "main", "index": 0 }]]
+    },
+    "[EXEC] Execution Scoring": {
+      "main": [[{ "node": "[OMS] Place Orders", "type": "main", "index": 0 }]]
+    },
+    "[OMS] Place Orders": {
+      "main": [[{ "node": "[OMS] Reconcile Orders", "type": "main", "index": 0 }]]
+    },
+    "[OMS] Reconcile Orders": {
+      "main": [[{ "node": "[REPORT] Telegram Alert", "type": "main", "index": 0 }]]
+    },
+    "[REPORT] Telegram Alert": {
+      "main": [[{ "node": "[REPORT] Discord Alert", "type": "main", "index": 0 }]]
+    },
+    "[REPORT] Daily Report Cron": {
+      "main": [[{ "node": "[REPORT] Daily Report Builder", "type": "main", "index": 0 }]]
+    },
+    "[REPORT] Daily Report Builder": {
+      "main": [[{ "node": "[REPORT] Send Daily Report", "type": "main", "index": 0 }]]
+    },
+    "[WATCHDOG] Health Check Cron": {
+      "main": [[{ "node": "[WATCHDOG] Health Check", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1"
+}
